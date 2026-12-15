@@ -1,0 +1,71 @@
+{
+  "package_version": "1.1-qlora-l4-or-hpc",
+  "created": "2026-12-12",
+  "model_id": "Qwen/Qwen3-8B",
+  "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "enable_thinking": false,
+  "quantization": "nf4_double_quant_4bit",
+  "compute_dtype": "auto",
+  "attention": "sdpa",
+  "max_input_tokens": 6144,
+  "max_new_tokens": 1536,
+  "train": {
+    "prompt": "p2",
+    "conditions": {
+      "A": "只用 A 版（第一人称）文本训练",
+      "AB": "A、B 两版一起训练（每个事件两条，标签相同）"
+    },
+    "seeds": [
+      42,
+      43,
+      44
+    ],
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ],
+    "learning_rate": 0.0002,
+    "lr_scheduler": "cosine",
+    "warmup_ratio": 0.03,
+    "weight_decay": 0.0,
+    "per_device_batch_size": 2,
+    "gradient_accumulation_steps": 8,
+    "stages": 3,
+    "stage_definition": "一个阶段 = AB 组把全部训练文本过一遍所需的更新步数。A 组和 AB 组用同样的总步数，A 组因此把每条 A 版文本多看一倍；这样两组的更新次数相同，差别只在有没有 B 版文本。",
+    "optim": "paged_adamw_8bit",
+    "max_seq_tokens": 4096
+  },
+  "select": {
+    "on": "dev",
+    "metric": "macro_f1_six_classes",
+    "tie_breakers": [
+      "exact_label_accuracy",
+      "earlier_stage"
+    ]
+  },
+  "baselines": {
+    "B0_p2": "不微调 + P2 提示词（期中报告里的 baseline，和微调组在同一种显卡、同一套推理设置下重跑）",
+    "B1_rules_v12": "不微调 + V1.2 规则提示词（老师模型用的提示词，检验只给规则够不够）"
+  },
+  "infer_batch_size": 8,
+  "bootstrap": {
+    "iterations": 2000,
+    "seed": 20261212,
+    "unit": "event（A/B 两条一起抽）"
+  },
+  "note": "训练标签来自 DeepSeek 老师模型（经人工抽检）；开发集 = 预实验 20 个事件，只用来选阶段；测试集 = 第一轮、第二轮、补充检查 48 个事件，只在最后评一次。",
+  "compute_dtype_note": "auto：显卡支持 bf16（L4、A100、4090）就用 bf16，否则用 fp16（V100、T4）。实际用的精度和显卡写进每次运行的记录；同一次比较里的所有组必须用同一种显卡和精度，summarize.py 会检查。",
+  "infer_batch_size_by_prompt": {
+    "p2": 8,
+    "rules_v12": 4
+  },
+  "infer_batch_note": "V100 32GB 上 rules_v12 提示词（约 3100 token）每批 8 条会显存不够（2026-12-14 作业 51321113），改成每批 4 条；infer.py 遇到显存不够还会把一批对半拆开重试。每条预测记下实际的 batch_size。批大小不同只影响左侧补齐，贪心解码结果可能有极小差别。"
+}

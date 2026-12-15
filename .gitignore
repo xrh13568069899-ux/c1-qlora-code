@@ -1,0 +1,10 @@
+# 数据单独发送，不进仓库（含测试集参考答案）
+data/
+# 运行产物
+runs/
+logs/*
+!logs/.keep
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
