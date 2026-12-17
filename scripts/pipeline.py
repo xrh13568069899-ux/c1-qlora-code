@@ -11,6 +11,12 @@
 3. summarize.py 汇总（均值、标准差、按事件配对的 bootstrap）。
 测试集只在选好阶段之后才碰，选阶段时不看测试集。
 
+在新测试集上补测（2026-12-17）：模型已经训练、选好阶段后，加 --eval-split <名字> 只在
+data/split/<名字>.inputs.jsonl 上推理并评分，不训练、不重新选阶段（读 runs/select/ 里已选的阶段）：
+  python scripts/pipeline.py --only baselines --eval-split test_t1
+  python scripts/pipeline.py --only finetune --eval-split test_t1 --conditions A --seeds 42
+然后 python scripts/summarize.py --runs runs --split test_t1。
+
 20 分钟作业（2026-12-15）：jobs/c1_chunk.slurm 设 C1_DEADLINE。训练或推理到点停下时，本脚本以退出码 10 结束
 （进度已存好），同样的命令再跑一次就从停下的地方接着来；全部完成时退出码 0。
 """
@@ -69,6 +75,39 @@ def key(m):
     return (f1 if f1 is not None else -1, m.get('exact_label_accuracy') or 0)
 
 
+def eval_only(args):
+    """在新测试集上补测：基线直接推理；微调组用 runs/select/ 里已经选好的阶段，缺了就报错，不重新选。"""
+    split = args.eval_split
+    if split in ('dev', 'test'):
+        raise SystemExit('--eval-split 只用于新测试集；dev、test 走正常流程')
+    for f in (SPLIT / f'{split}.inputs.jsonl', SPLIT / f'{split}.gold.jsonl'):
+        if not f.exists():
+            raise SystemExit(f'找不到 {f}，先把新测试集的数据放进 data/split/')
+    cfg = read_json(ROOT / 'config/experiment.json')
+    seeds = args.seeds or cfg['train']['seeds']
+    runs = args.runs / 'smoke' if args.smoke else args.runs
+    if args.only != 'finetune':
+        for b, prompt in (('B0_p2', 'p2'), ('B1_rules_v12', 'rules_v12')):
+            infer_and_score(runs, f'{b}-{split}', split, ['--prompt', prompt], args.smoke, f'final_test_{split}')
+    if args.only != 'baselines':
+        for cond in args.conditions:
+            for seed in seeds:
+                tag = f'{cond}-s{seed}'
+                sel_path = runs / 'select' / f'{tag}.json'
+                tm = runs / 'train' / tag / 'train_manifest.json'
+                if not sel_path.exists() or not tm.exists() or read_json(tm)['status'] != 'completed':
+                    raise SystemExit(f'{tag} 还没有训练完或没选阶段（缺 {sel_path}），不能补测')
+                chosen = read_json(sel_path)['chosen']
+                adapter = runs / 'train' / tag / chosen['dir']
+                if not adapter.exists():
+                    raise SystemExit(f'找不到选中阶段的 LoRA：{adapter}')
+                print(f'{tag}：用已选的第 {chosen["stage"]} 阶段（{chosen["dir"]}）补测 {split}', flush=True)
+                infer_and_score(runs, f'{tag}-{split}', split,
+                                ['--prompt', cfg['train']['prompt'], '--adapter', adapter],
+                                args.smoke, f'final_test_{split}')
+    print('C1_PIPELINE_DONE', flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--data', type=Path, help='prepare_train.py 的输出目录；只跑基线时可以不给')
@@ -77,7 +116,10 @@ def main():
     ap.add_argument('--conditions', nargs='+', default=['A', 'AB'])
     ap.add_argument('--seeds', nargs='+', type=int)
     ap.add_argument('--smoke', action='store_true', help='每次训练 2 步、每次推理 4 条，只检查流程')
+    ap.add_argument('--eval-split', help='只在这个新测试集上补测已训练好的模型（如 test_t1），不训练、不选阶段')
     args = ap.parse_args()
+    if args.eval_split:
+        return eval_only(args)
     cfg = read_json(ROOT / 'config/experiment.json')
     seeds = args.seeds or cfg['train']['seeds']
     runs = args.runs / 'smoke' if args.smoke else args.runs

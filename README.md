@@ -115,6 +115,41 @@ zip -r c1_results.zip runs logs -x "runs/train/*/checkpoint-*/*"
    - **所有组必须在同一种显卡上跑**（分数才可比）；分区里有不同型号的卡时，用 `--gres=gpu:型号:1` 或 `--constraint` 固定型号。
 6. 结果打包方法同上面第 5 步。
 
+## 补测：独立测试集 T1（2026-12-17 新增）
+
+正式实验跑完后，我们新写了 40 个事件（80 条文本）作独立测试集 `test_t1`。**不用重新训练**，只要用已经训练好、选好阶段的 6 个微调模型和 2 个基线，在 T1 上各推理一次。
+
+**前提**：正式实验的 `runs/` 目录原样保留，尤其是 `runs/train/<组-种子>/checkpoint-*`（LoRA）和 `runs/select/*.json`（已选的阶段）。如果 checkpoint 已经删了，那一组要先重训，跟我们说一声。
+
+1. 更新代码：在仓库目录里 `git pull`。
+2. 放数据：把我们另发的 `test_t1.inputs.jsonl`、`test_t1.gold.jsonl` 放进 `data/split/`，和 `test.*.jsonl` 放在一起。
+3. **环境和配置保持和正式实验一模一样**：同一个 `.venv`、同一种卡，`config/experiment.json` 也保持正式实验时的设置（`compute_dtype` 是 `float16` 就继续用 `float16`），这样 T1 的分数才能和正式结果放在一起比。
+4. 提交 7 条作业（互不依赖，可以同时跑；每条只推理 80 条，大约 10—20 分钟）：
+
+```bash
+sbatch -J t1-base  --export=ALL,C1_CHAIN_LEFT=10 jobs/run.slurm --only baselines --eval-split test_t1
+sbatch -J t1-A42   --export=ALL,C1_CHAIN_LEFT=10 jobs/run.slurm --only finetune --eval-split test_t1 --conditions A  --seeds 42
+sbatch -J t1-AB42  --export=ALL,C1_CHAIN_LEFT=10 jobs/run.slurm --only finetune --eval-split test_t1 --conditions AB --seeds 42
+sbatch -J t1-A43   --export=ALL,C1_CHAIN_LEFT=10 jobs/run.slurm --only finetune --eval-split test_t1 --conditions A  --seeds 43
+sbatch -J t1-AB43  --export=ALL,C1_CHAIN_LEFT=10 jobs/run.slurm --only finetune --eval-split test_t1 --conditions AB --seeds 43
+sbatch -J t1-A44   --export=ALL,C1_CHAIN_LEFT=10 jobs/run.slurm --only finetune --eval-split test_t1 --conditions A  --seeds 44
+sbatch -J t1-AB44  --export=ALL,C1_CHAIN_LEFT=10 jobs/run.slurm --only finetune --eval-split test_t1 --conditions AB --seeds 44
+```
+
+   `--eval-split` 模式不训练、不重新选阶段：直接读 `runs/select/` 里已选的阶段，日志里会打印“用已选的第 N 阶段补测 test_t1”。缺选阶段记录或 LoRA 时会直接报错，不会自己去训练。
+5. 7 条日志最后都是 `C1_JOB_DONE` 之后，在登录节点汇总：
+
+```bash
+python scripts/summarize.py --runs runs --split test_t1
+```
+
+   结果在 `runs/summary_test_t1.md`，原来的 `runs/summary.md` 不受影响。
+6. 打包发回（只要 T1 的部分，几 MB）：
+
+```bash
+tar czf c1_t1_results.tgz runs/infer/*-test_t1 runs/score/*-test_t1 runs/summary_test_t1.* runs/logs/*test_t1* logs/
+```
+
 ## 模型部署（Qwen3-8B，一次）
 
 训练和推理都在本地加载 Qwen3-8B（4 位量化，不需要另外部署服务），只要把模型文件下到一个目录、核对好就行。**在能上网的节点（超算一般是登录节点或数据传输节点）上做**，计算节点不用联网。
@@ -167,4 +202,4 @@ zip -r c1_results.zip runs logs -x "runs/train/*/checkpoint-*/*"
 - 开发集：20 个事件（40 条），只用来选训练阶段；测试集：48 个事件（96 条），选好阶段后只评一次。
 - 训练：4 位量化（nf4）的 Qwen3-8B 加 LoRA（r=16、alpha=32），学习率 2e-4、余弦衰减，等效批大小 16，3 个阶段；A、AB 两组更新步数相同。样本顺序按种子事先排好，中途续跑和一次跑完结果一致。
 - 精度自动选择：显卡支持 bf16 就用 bf16，否则用 fp16；实际用的显卡和精度会写进每次运行的记录。
-- **关于 V100 的精度**：代码注释和 `config/experiment.json` 里写的是“V100 用 fp16”，这是写错了。PyTorch 的 `torch.cuda.is_bf16_supported()` 把软件模拟也算作支持，所以在 V100 上 `auto` 实际会选 **bf16**。我们在交大超算 V100 上的冒烟测试、两个基线也都是 bf16（运行记录里写的是 `bfloat16`），README 里“每步约 80 秒、一组约 3—3.5 小时”的估算就是按 bf16 实测的。**请不要改成 fp16**：保持 bf16，结果才能和我们已有的基线对上；fp16 训练也更容易出现 NaN。只要所有组都在同一种卡上用同一种精度，`summarize.py` 就能正常汇总。
+- **关于 V100 的精度**：V100 上 `auto` 会选模拟的 bf16（PyTorch 把软件模拟也算作支持）。正式实验在 V100 上把 `compute_dtype` 设成了 `float16`，训练快很多；补测 T1 时请保持同一设置。只要所有组在同一种卡上用同一种精度，`summarize.py` 就能正常汇总。

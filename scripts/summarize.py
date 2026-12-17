@@ -1,6 +1,7 @@
 """汇总测试集结果：每组（多种子）的均值和标准差，加上按事件配对的 bootstrap 比较。只用标准库。
 
   python scripts/summarize.py --runs runs
+  python scripts/summarize.py --runs runs --split test_t1   # 新测试集补测后，输出 summary_test_t1.md
 
 读 runs/score/<名字>/metrics.json 和 runs/infer/<名字>/predictions.jsonl。输出 runs/summary.json、runs/summary.md。
 bootstrap：每次有放回地抽事件（A/B 两条一起抽），在同一批抽样上算两组的 Macro-F1（多种子的组取种子平均），
@@ -55,17 +56,19 @@ def load_preds(runs, name):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--runs', type=Path, default=ROOT / 'runs')
+    ap.add_argument('--split', default='test', help='汇总哪个测试集：test（默认）或补测的新测试集，如 test_t1')
     args = ap.parse_args()
+    split = args.split
     cfg = read_json(ROOT / 'config/experiment.json')
-    gold = indexed(read_jsonl(ROOT / 'data/split/test.gold.jsonl'))
+    gold = indexed(read_jsonl(ROOT / f'data/split/{split}.gold.jsonl'))
     events = {}
     for sid in gold:
         events.setdefault(sid.rsplit('-', 1)[0], []).append(sid)
     ev_ids = sorted(events)
 
-    groups = {'B0_p2': ['B0_p2-test'], 'B1_rules_v12': ['B1_rules_v12-test']}
+    groups = {'B0_p2': [f'B0_p2-{split}'], 'B1_rules_v12': [f'B1_rules_v12-{split}']}
     for cond in cfg['train']['conditions']:
-        names = sorted(p.name for p in (args.runs / 'score').glob(f'{cond}-s*-test'))
+        names = sorted(p.name for p in (args.runs / 'score').glob(f'{cond}-s*-{split}'))
         if names:
             groups[cond] = names
     groups = {g: [n for n in ns if (args.runs / 'score' / n / 'metrics.json').exists()] for g, ns in groups.items()}
@@ -85,7 +88,7 @@ def main():
                       'sd': statistics.stdev(vals) if len(vals) > 1 else None, 'values': vals}
         sel = []
         for n in names:
-            sp = args.runs / 'select' / (n[:-len('-test')] + '.json')
+            sp = args.runs / 'select' / (n[:-len(f'-{split}')] + '.json')
             if sp.exists():
                 sel.append(read_json(sp)['chosen']['stage'])
         row['chosen_stages'] = sel
@@ -115,14 +118,15 @@ def main():
         comp[k] = {'mean_diff': statistics.mean(v), 'ci95': [v[int(0.025 * len(v))], v[int(0.975 * len(v)) - 1]],
                    'share_above_zero': sum(x > 0 for x in v) / len(v)}
 
-    dump_json(args.runs / 'summary.json', {'test_events': len(ev_ids), 'test_texts': len(gold), 'groups': table,
+    suffix = '' if split == 'test' else f'_{split}'
+    dump_json(args.runs / f'summary{suffix}.json', {'split': split, 'test_events': len(ev_ids), 'test_texts': len(gold), 'groups': table,
                                            'hardware_consistent': len({h for r in table.values() for h in r['hardware']}) <= 1,
                                            'bootstrap': {'config': bs, 'comparisons': comp}})
     fmt = lambda x: '—' if x is None else f'{100 * x:.1f}'
     all_hw = sorted({h for row in table.values() for h in row['hardware']})
     hw_line = ('显卡 / 精度：' + '；'.join(all_hw)) if len(all_hw) <= 1 else \
         ('**注意：各组用的显卡或精度不一致（' + '；'.join(all_hw) + '），组间比较不成立，要在同一种显卡上重跑。**')
-    lines = [f'# 测试集结果（{len(ev_ids)} 个事件、{len(gold)} 条文本）', '', hw_line, '',
+    lines = [f'# 测试集 {split} 结果（{len(ev_ids)} 个事件、{len(gold)} 条文本）', '', hw_line, '',
              '| 组 | 运行数 | ' + ' | '.join(t for _, t in METRICS) + ' | A/B 判断一致 | 两版都对 | 选中阶段 |',
              '|' + ' --- |' * (len(METRICS) + 5)]
     for g, row in table.items():
@@ -137,9 +141,12 @@ def main():
     for k, c in comp.items():
         lines.append(f'| {k} | {100 * c["mean_diff"]:+.1f} | [{100 * c["ci95"][0]:+.1f}, {100 * c["ci95"][1]:+.1f}] | '
                      f'{100 * c["share_above_zero"]:.0f}% |')
-    lines += ['', '区间不含 0 才说有差别。测试集的事件是写规则时参考过的：直接用规则当提示词的 B1 分数会偏高；'
-              '微调组的训练标签由用规则当提示词的老师模型给出，也间接受影响，但 A、AB 两组受到的影响相同，组间比较仍然公平。']
-    (args.runs / 'summary.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    if split == 'test':
+        lines += ['', '区间不含 0 才说有差别。测试集的事件是写规则时参考过的：直接用规则当提示词的 B1 分数会偏高；'
+                  '微调组的训练标签由用规则当提示词的老师模型给出，也间接受影响，但 A、AB 两组受到的影响相同，组间比较仍然公平。']
+    else:
+        lines += ['', f'区间不含 0 才说有差别。{split} 是规则定稿、模型训练完之后新写的事件，没有参与规则修订和选阶段。']
+    (args.runs / f'summary{suffix}.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     print('\n'.join(lines))
 
 
